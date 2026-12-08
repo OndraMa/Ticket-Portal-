@@ -1,0 +1,8 @@
+{
+  "permissions": {
+    "allow": [
+      "mcp__cloudflare",
+      "mcp__Cloudflare_Developer_Platform"
+    ]
+  }
+}
