@@ -691,6 +691,20 @@
 
     const $ = (sel, root=document) => root.querySelector(sel);
     const $$ = (sel, root=document) => Array.from(root.querySelectorAll(sel));
+    // Normalizace textu pro vyhledávání: bezpečné i pro čísla/null, bez diakritiky, bez ohledu na velikost
+    function normSearch(v){ return String(v ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().trim(); }
+    function partMatches(p, q){
+      if (!q) return true;
+      const hay = normSearch(p.name) + ' ' + normSearch(p.number);
+      return q.split(/\s+/).every(w => hay.includes(w));
+    }
+    // Sjednocení typu robota (rs11 → RS11, Other/jine → Jiné)
+    function normRobotType(v){
+      const s = String(v ?? '').trim().toUpperCase();
+      if (s === 'RS11' || s === 'RS 11') return 'RS11';
+      if (s === 'P40' || s === 'P 40') return 'P40';
+      return 'Jiné';
+    }
 
     let dataDir = null;
     let servis = [];
@@ -1284,15 +1298,16 @@
       // Vrať díly filtrované podle aktuálně vybraného typu robota
       const type = $('#srvType') ? $('#srvType').value : '';
       if (!type || type === 'Jiné' || type === '') return dily.map((p, i) => ({ p, i }));
-      return dily.map((p, i) => ({ p, i })).filter(({ p }) =>
-        !p.robotType || p.robotType === type || p.robotType === 'Jiné' || p.robotType === ''
-      );
+      return dily.map((p, i) => ({ p, i })).filter(({ p }) => {
+        const rt = normRobotType(p.robotType);
+        return rt === type || rt === 'Jiné';
+      });
     }
 
     function fillPartSelect(sel, searchVal, selectedIdx) {
       // Naplní select díly filtrovanými dle typu + vyhledávání
       const filtered = getFilteredParts();
-      const q = (searchVal || '').toLowerCase();
+      const q = normSearch(searchVal);
       sel.innerHTML = '';
       const placeholder = document.createElement('option');
       placeholder.value = '-1';
@@ -1315,10 +1330,7 @@
         sel.appendChild(hint);
       }
 
-      filtered.filter(({ p }) => !q ||
-        (p.number||'').toLowerCase().includes(q) ||
-        (p.name||'').toLowerCase().includes(q)
-      ).forEach(({ p, i }) => {
+      filtered.filter(({ p }) => partMatches(p, q)).forEach(({ p, i }) => {
         const label = `${p.number||'–'} – ${p.name||'–'}${Number.isFinite(p.qty) ? ' ('+p.qty+' '+t('parts_unit')+')' : ''}`;
         const o = document.createElement('option'); o.value = String(i); o.textContent = label; sel.appendChild(o);
       });
@@ -2201,13 +2213,15 @@ function renderMaintenance() {
 }
     function renderParts() {
       const tb=$('#partsTable tbody'); if(!tb) return; tb.innerHTML='';
-      const q=($('#partsSearch')?.value||'').toLowerCase();
+      const q=normSearch($('#partsSearch')?.value);
       const pf=document.querySelector('.pf-btn.pf-active')?.dataset.pf||'ALL';
+      let shown=0;
       dily.forEach((p,idx)=>{
-        const rt=p.robotType||'Jiné';
+        const rt=normRobotType(p.robotType);
         if(pf!=='ALL'&&rt!==pf) return;
-        if(q&&!((p.name||'').toLowerCase().includes(q)||(p.number||'').toLowerCase().includes(q))) return;
-        const qty=Number.isFinite(p.qty)?p.qty:0;
+        if(!partMatches(p,q)) return;
+        shown++;
+        const qty=Number.isFinite(Number(p.qty))?Number(p.qty):0;
         const qCls=qty===0?'qty-low':qty<=2?'qty-warn':'qty-ok';
         const qW=qty<=2?' ⚠':'';
         const rtP=rt==='RS11'?'<span class="pill-type pill-rs11">RS11</span>'
@@ -2217,6 +2231,11 @@ function renderMaintenance() {
         tr.innerHTML=`<td>${p.name||''}</td><td>${p.number||''}</td><td class="right ${qCls}">${qty}${qW}</td><td>${rtP}</td><td>${p.addedDate||''}</td><td>${p.updatedDate||p.addedDate||''}</td><td class="right"><button class="btn" data-plus="${idx}">${t('parts_plus')}</button> <button class="btn" data-edit="${idx}">${t('btn_edit')}</button> <button class="btn danger" data-del="${idx}">${t('btn_delete')}</button></td>`;
         tb.appendChild(tr);
       });
+      if(!shown){
+        const tr=document.createElement('tr');
+        tr.innerHTML=`<td colspan="7" class="center soft">${LANG==='cs'?'Žádné díly neodpovídají hledání.':'No parts match the search.'}</td>`;
+        tb.appendChild(tr);
+      }
       tb.querySelectorAll('[data-plus]').forEach(b=>b.addEventListener('click',()=>plusPart(Number(b.dataset.plus))));
       tb.querySelectorAll('[data-edit]').forEach(b=>b.addEventListener('click',()=>editPart(Number(b.dataset.edit))));
       tb.querySelectorAll('[data-del]').forEach(b=>b.addEventListener('click',()=>deletePart(Number(b.dataset.del))));
@@ -2226,7 +2245,7 @@ function renderMaintenance() {
       const pw = prompt(t('parts_pw_plus'));
       if (pw === null) return;
       if (pw !== 'geekminus') { alert(t('parts_pw_wrong')); return; }
-      dily[i].qty = (dily[i].qty||0) + 1; dily[i].updatedDate = (new Date()).toISOString().slice(0,10); persistParts(); renderParts(); populatePartSelect();
+      dily[i].qty = (Number(dily[i].qty)||0) + 1; dily[i].updatedDate = (new Date()).toISOString().slice(0,10); persistParts(); renderParts(); populatePartSelect();
     }
     function onAddPart() {
       const name=prompt(LANG==='cs'?'Název dílu:':'Part name:'); if(name===null) return;
@@ -2234,8 +2253,12 @@ function renderMaintenance() {
       const qtyStr=prompt(LANG==='cs'?'Počet ks:':'Quantity:'); if(qtyStr===null) return;
       const robotType=prompt(LANG==='cs'?'Typ robota (RS11 / P40 / Jiné):':'Robot type (RS11 / P40 / Other):','Jiné');
       if(robotType===null) return;
-      const qty=Number(qtyStr); const today=(new Date()).toISOString().slice(0,10);
-      dily.push({name,number,qty:Number.isFinite(qty)?qty:0,robotType:robotType.trim()||'Jiné',addedDate:today,updatedDate:today});
+      if(!name.trim()&&!number.trim()){ alert(LANG==='cs'?'Vyplň název nebo číslo dílu.':'Enter part name or number.'); return; }
+      const qty=Number(String(qtyStr).replace(',','.')); const today=(new Date()).toISOString().slice(0,10);
+      dily.push({name:name.trim(),number:number.trim(),qty:Number.isFinite(qty)?qty:0,robotType:normRobotType(robotType),addedDate:today,updatedDate:today});
+      // Vyčisti hledání/filtr, aby byl nový díl hned vidět
+      const ps=$('#partsSearch'); if(ps) ps.value='';
+      const allBtn=document.querySelector('.pf-btn[data-pf="ALL"]'); if(allBtn) setPartsFilter(allBtn);
       persistParts(); renderParts();
     }
     function editPart(i) {
@@ -2247,8 +2270,8 @@ function renderMaintenance() {
       const qtyStr=prompt(LANG==='cs'?'Počet ks:':'Quantity:',p.qty); if(qtyStr===null) return;
       const robotType=prompt(LANG==='cs'?'Typ robota (RS11 / P40 / Jiné):':'Robot type (RS11 / P40 / Other):',p.robotType||'Jiné');
       if(robotType===null) return;
-      const qty=Number(qtyStr); const todayU=(new Date()).toISOString().slice(0,10);
-      dily[i]={name,number,qty:Number.isFinite(qty)?qty:0,robotType:robotType.trim()||'Jiné',addedDate:p.addedDate||todayU,updatedDate:todayU};
+      const qty=Number(String(qtyStr).replace(',','.')); const todayU=(new Date()).toISOString().slice(0,10);
+      dily[i]={...p,name:name.trim(),number:number.trim(),qty:Number.isFinite(qty)?qty:0,robotType:normRobotType(robotType),addedDate:p.addedDate||todayU,updatedDate:todayU};
       persistParts(); renderParts();
     }
     function deletePart(i) {
@@ -2631,6 +2654,7 @@ th { background:#f1f5f9; text-align:left; }
       $('#exportXLSX').addEventListener('click', exportXLSX);
       $('#exportPDF').addEventListener('click', exportPDF);
       $('#exportPartsPDF').addEventListener('click', exportPartsPDF);
+      $('#addPart').addEventListener('click', onAddPart);
 
       $('#maintFilterType').addEventListener('change', renderMaintenance);
 
